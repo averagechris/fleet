@@ -32,7 +32,7 @@ class Fixture:
         self.primary.mkdir()
         run("git", "init", "--bare", str(self.remote), cwd=root)
         # The release runs in a genuine separate jj workspace. Its root has no
-        # .git; jj git root resolves the shared backing store under primary/.jj.
+        # .git; jj git root resolves the shared backing store in the primary repo.
         run("jj", "git", "init", cwd=self.primary)
         run("jj", "config", "set", "--repo", "user.name", "Release Test", cwd=self.primary)
         run("jj", "config", "set", "--repo", "user.email", "release@example.invalid", cwd=self.primary)
@@ -53,7 +53,7 @@ class Fixture:
         )
         if os.environ.get("RELEASE_BACKEND") == "github":
             run("git", f"--git-dir={self.git_dir}", "remote", "set-url", "origin", canonical_urls[0], cwd=self.primary)
-        run("jj", "workspace", "add", "--name", "release-test", str(self.workspace), "-r", "main", cwd=self.primary)
+        run("jj", "workspace", "add", "--no-colocate", "--name", "release-test", str(self.workspace), "-r", "main", cwd=self.primary)
         run("jj", "new", "main", cwd=self.workspace)
         assert not (self.workspace / ".git").exists()
 

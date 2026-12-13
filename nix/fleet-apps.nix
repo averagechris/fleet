@@ -8,32 +8,10 @@
   core = rec {
     # Core release building blocks. Presets wire language-specific version and
     # validation behavior while keeping the fleet command names stable.
-    #
-    # Linux release manifests (builds/release-linux-x86_64.yml) run on the
-    # nixos/unstable image has NO system python3 or srht on PATH. Static
-    # manifests use `nix run --inputs-from . fleet#srht --`; release apps should
-    # receive the approved `fleet.packages.${system}.srht` as srhtPackage.
-    # Required oauth grants for the job (repo lookup needs git PROFILE:RO +
-    # REPOSITORIES:RO; artifact upload needs OBJECTS:RW; submitting the
-    # site-refresh manifest needs JOBS:RW + SECRETS:RO + builds PROFILE:RO,
-    # and the refresh publish needs pages PAGES:RW):
-    #   git.sr.ht/OBJECTS:RW git.sr.ht/REPOSITORIES:RO git.sr.ht/PROFILE:RO
-    #   builds.sr.ht/JOBS:RW builds.sr.ht/SECRETS:RO builds.sr.ht/PROFILE:RO
-    #   meta.sr.ht/PROFILE:RO pages.sr.ht/PAGES:RW
-    # srht reads SRHT_TOKEN directly. sr.ht CI oauth grants export OAUTH2_TOKEN
-    # and pre-provision ~/.config/hut/config (HCL: `access-token "..."`), so
-    # generated manifests export SRHT_TOKEN from those before invoking srht.
-    # IMPORTANT: sr.ht only provisions a manifest's `oauth:` bearer token when
-    # the job is submitted with secrets ENABLED. srht defaults to secrets
-    # disabled (agent safety), so every submit of an oauth-grant manifest here
-    # must pass --secrets or the job's token (and hut config) never appears.
     mkPrepareRelease = {
       pkgs,
       pname,
       changelog ? "CHANGELOG.md",
-      manifestPath ? "builds/release-linux-x86_64.yml",
-      artifactSuffix ? "x86_64-linux",
-      requireManifestReplacement ? false,
       setVersion,
       verify ? null,
       runtimeInputs ? [],
@@ -56,24 +34,13 @@
           done
           export ALLOW_DOWNGRADE="$allow_downgrade"
           ${setVersion}
-          VERSION="$version" PNAME=${q pname} CHANGELOG=${q changelog} MANIFEST_PATH=${q manifestPath} ARTIFACT_SUFFIX=${q artifactSuffix} STRICT_MANIFEST=${
-            if requireManifestReplacement
-            then "1"
-            else "0"
-          } python3 - <<'PY'
+          VERSION="$version" CHANGELOG=${q changelog} python3 - <<'PY'
           from pathlib import Path
           import datetime, os, re
           version = os.environ["VERSION"]
           if not isinstance(version, str) or not re.fullmatch(r"v?\d+\.\d+\.\d+", version):
               raise SystemExit(f"invalid semver version: {version}")
           version = version.removeprefix("v")
-          manifest = Path(os.environ["MANIFEST_PATH"])
-          if manifest.exists():
-              p = re.escape(os.environ["PNAME"])
-              suffix = re.escape(os.environ["ARTIFACT_SUFFIX"])
-              updated, count = re.subn(rf"{p}-v\d+\.\d+\.\d+-{suffix}\.tar\.gz", f"{os.environ['PNAME']}-v{version}-{os.environ['ARTIFACT_SUFFIX']}.tar.gz", manifest.read_text())
-              if os.environ["STRICT_MANIFEST"] == "1" and count < 1: raise SystemExit(f"expected a release artifact in {manifest}, found none")
-              manifest.write_text(updated)
           changelog = Path(os.environ["CHANGELOG"])
           content = changelog.read_text() if changelog.exists() else "# Changelog\n\n## Unreleased\n"
           if not content.startswith("# Changelog"): content = "# Changelog\n\n" + content
@@ -139,183 +106,7 @@
         '';
       };
 
-    mkRefreshTriggerManifest = {
-      pname,
-      subdir ? pname,
-    }: ''
-      tmp="$release_tmpdir/refresh.yml"
-      cat > "$tmp" <<EOF
-      image: nixos/unstable
-      arch: x86_64
-      oauth: pages.sr.ht/PAGES:RW
-      environment:
-        GIT_CONFIG_COUNT: "1"
-        GIT_CONFIG_KEY_0: http.userAgent
-        GIT_CONFIG_VALUE_0: "averagechris-fleet-pages (+https://averagechris.srht.site)"
-        NIX_CONFIG: |
-          experimental-features = nix-command flakes
-          extra-substituters = https://averagechris-dotfiles.cachix.org
-          extra-trusted-public-keys = averagechris-dotfiles.cachix.org-1:VwJkl5dG1+xGDY5x884mH/kVwwpgwBAdBKIF3BZiia4=
-        TRIGGER_SOURCE: release
-        TRIGGER_PROJECT: ${subdir}
-        TRIGGER_TAG: $tag
-        TRIGGER_SHA: $commit
-      sources:
-        - https://git.sr.ht/~averagechris/averagechris.srht.site
-      tasks:
-        - refresh: |
-            cd averagechris.srht.site
-            nix run .#refresh-pages
-      EOF
-      submit_build_once "${pname}/$tag/refresh" "$tmp" "site refresh: ${pname} $tag"
-    '';
-
-    mkSourcehutRelease = {
-      pkgs,
-      pname,
-      srhtRepo ? pname,
-      versionFile ? "Cargo.toml",
-      versionExpr ? null,
-      versionCommand ? null,
-      refreshTrigger,
-      prepareRelease,
-      releaseTag,
-      ciApps ? [],
-      artifactPackage,
-      linuxManifest ? "builds/release-linux-x86_64.yml",
-      allowLinuxBuild ? true,
-      # Supplying this puts the caller's pinned derivation on PATH. null keeps
-      # old consumers evaluable, but their release app fails with migration
-      # guidance instead of silently fetching an unapproved floating CLI.
-      srhtPackage ? null,
-      runtimeInputs ? [],
-    }: let
-      readVersion =
-        if versionCommand != null
-        then versionCommand
-        else ''VERSION_FILE=${q versionFile} python3 -c 'import os,tomllib; data=tomllib.load(open(os.environ["VERSION_FILE"],"rb")); print(${versionExpr})' '';
-      validateScript =
-        if ciApps == []
-        then "true"
-        else lib.concatMapStringsSep "\n" (name: "nix run .#${name}") ciApps;
-    in
-      pkgs.writeShellApplication {
-        name = "release";
-        runtimeInputs = (with pkgs; [coreutils git jujutsu nix python3]) ++ lib.optional (srhtPackage != null) srhtPackage ++ runtimeInputs;
-        text = ''
-          set -euo pipefail
-          export TERM=dumb
-          if [[ -n "''${FLEET_RELEASE_NIX:-}" ]]; then nix() { "$FLEET_RELEASE_NIX" "$@"; }; fi
-          if [[ -n "''${FLEET_RELEASE_SRHT:-}" ]]; then srht() { "$FLEET_RELEASE_SRHT" "$@"; }; fi
-          ${lib.optionalString (srhtPackage == null) ''
-            if [[ -z "''${FLEET_RELEASE_SRHT:-}" ]]; then
-              srht() {
-                printf '%s\n' 'fleet release requires srhtPackage; pass fleet.packages.<system>.srht to the preset' >&2
-                return 2
-              }
-            fi
-          ''}
-          usage() {
-            cat <<'EOF'
-          usage: release --version X.Y.Z [--check] [--allow-downgrade] [--submit-linux-build]
-
-          --check               nonmutating ref/version preflight only (not validation or artifact verification)
-          --version X.Y.Z       required release version
-          --allow-downgrade     permit a lower version; the target tag must still be new
-          --submit-linux-build  submit the Linux release build after publication
-          EOF
-          }
-          version=""; check_only=0; submit_linux_build=0; allow_downgrade=0; linux_manifest=${q linuxManifest}
-          while [[ $# -gt 0 ]]; do case "$1" in --version) version="''${2:-}"; shift 2;; --check) check_only=1; shift;; --allow-downgrade) allow_downgrade=1; shift;; --submit-linux-build) submit_linux_build=1; shift;; -h|--help) usage; exit 0;; *) printf 'unknown argument: %s\n' "$1" >&2; usage >&2; exit 2;; esac; done
-          [[ -n "$version" ]] || { printf '%s\n' '--version X.Y.Z is required' >&2; exit 2; }
-          ${lib.optionalString (!allowLinuxBuild) ''
-            if [[ $submit_linux_build -eq 1 ]]; then printf '%s\n' '--submit-linux-build is not valid for a platform-neutral web-game release' >&2; exit 2; fi
-          ''}
-          [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'invalid semver version: %s\n' "$version" >&2; exit 2; }
-          version="''${version#v}"; tag="v$version"
-          repo_root="$(jj root 2>/dev/null)" || { printf '%s\n' 'release requires a jj repository' >&2; exit 1; }
-          cd "$repo_root"
-          git_dir="$(jj git root 2>/dev/null)" || { printf '%s\n' 'release requires a jj Git-backed repository' >&2; exit 1; }
-          [[ -d "$git_dir" ]] || { printf 'jj Git backing directory does not exist: %s\n' "$git_dir" >&2; exit 1; }
-          git --git-dir="$git_dir" remote get-url origin >/dev/null || { printf '%s\n' 'origin remote is not configured' >&2; exit 1; }
-          [[ "$(jj log -r @ --no-graph --color=never -T 'if(empty, "1", "0")')" == 1 ]] || { printf '%s\n' 'working-copy commit @ is not empty; finish it before release' >&2; exit 1; }
-          base="$(jj log -r '@-' --no-graph --color=never -T commit_id 2>/dev/null)" || { printf '%s\n' 'cannot resolve @-' >&2; exit 1; }
-          local_main="$(jj log -r main --no-graph --color=never -T commit_id 2>/dev/null)" || { printf '%s\n' 'cannot resolve local main' >&2; exit 1; }
-          remote_main_line="$(git --git-dir="$git_dir" ls-remote --heads origin refs/heads/main)"
-          remote_main="''${remote_main_line%%$'\t'*}"
-          [[ -n "$remote_main" ]] || { printf '%s\n' 'origin main does not resolve' >&2; exit 1; }
-          [[ "$base" == "$local_main" ]] || { printf 'stale/diverged checkout: @-=%s local main=%s\n' "$base" "$local_main" >&2; exit 1; }
-          current="$(${readVersion})"
-          ALLOW_DOWNGRADE="$allow_downgrade" CURRENT="$current" REQUESTED="$version" python3 - <<'PY'
-          import os, re
-          def semver(name):
-              value = os.environ[name].removeprefix("v")
-              if not re.fullmatch(r"\d+\.\d+\.\d+", value): raise SystemExit(f"invalid {name.lower()} semver: {value}")
-              return tuple(map(int, value.split(".")))
-          if semver("REQUESTED") < semver("CURRENT") and os.environ["ALLOW_DOWNGRADE"] != "1":
-              raise SystemExit("refusing version downgrade (pass --allow-downgrade to override)")
-          PY
-          remote_tags="$(git --git-dir="$git_dir" ls-remote --tags origin)"
-          remote_tag_object="$(printf '%s\n' "$remote_tags" | python3 -c 'import sys; ref=f"refs/tags/{sys.argv[1]}"; print(next((line.split()[0] for line in sys.stdin if line.split()[1:]==[ref]),""))' "$tag")"
-          remote_tag_commit="$(printf '%s\n' "$remote_tags" | python3 -c 'import sys; ref=f"refs/tags/{sys.argv[1]}^{{}}"; print(next((line.split()[0] for line in sys.stdin if line.split()[1:]==[ref]),""))' "$tag")"
-          resume=0
-          if [[ -n "$remote_tag_object" ]]; then
-            if [[ -n "$remote_tag_commit" && "$remote_tag_commit" == "$remote_main" && "$remote_main" == "$local_main" && "$local_main" == "$base" && "''${current#v}" == "$version" ]]; then
-              resume=1
-            else
-              printf 'existing tag %s is not an exact resumable release (peeled=%s remote-main=%s local-main=%s base=%s current-version=%s)\n' "$tag" "''${remote_tag_commit:-unpeeled}" "$remote_main" "$local_main" "$base" "$current" >&2
-              exit 1
-            fi
-          elif [[ "$base" != "$remote_main" ]]; then
-            printf 'stale/diverged checkout: @-=%s origin main=%s\n' "$base" "$remote_main" >&2; exit 1
-          fi
-          if [[ $resume -eq 0 ]] && git --git-dir="$git_dir" show-ref --verify --quiet "refs/tags/$tag"; then printf 'local tag exists without matching remote release: %s\n' "$tag" >&2; exit 1; fi
-          srht auth status >/dev/null
-          [[ $submit_linux_build -eq 0 || -f "$linux_manifest" ]] || { printf 'Linux manifest not found: %s\n' "$linux_manifest" >&2; exit 1; }
-          mode=release; [[ $resume -eq 1 ]] && mode=resume
-          printf 'Release plan (%s):\n  repo: %s\n  base/local/remote main: %s\n  version/tag: %s / %s\n  validation apps: %s\n  artifact: .#release-artifact (tarball + checksum)\n  remote actions: %sartifact upload, refresh%s\n' "$mode" "$repo_root" "$base" "$version" "$tag" ${q (lib.concatStringsSep ", " ciApps)} "$([[ $resume -eq 0 ]] && printf 'atomic main + annotated tag, ' || true)" "$([[ $submit_linux_build -eq 1 ]] && printf ', Linux build' || true)"
-          [[ $check_only -eq 0 ]] || exit 0
-          mutated=0; tag_created=0; published=$resume; release_tmpdir="$(mktemp -d)"
-          recovery_note() { printf '%s\n' 'release aborted after version stamping — inspect with "jj diff"; discard the prep commit with "jj abandon @" if you do not want it' >&2; }
-          on_exit() { status=$?; rm -rf "$release_tmpdir"; if [[ $status -ne 0 && $tag_created -eq 1 && $published -eq 0 ]]; then git --git-dir="$git_dir" tag -d "$tag" >/dev/null 2>&1 || true; jj git import >/dev/null 2>&1 || true; fi; if [[ $status -ne 0 && $mutated -eq 1 && $published -eq 0 ]]; then recovery_note; fi; exit "$status"; }
-          trap on_exit EXIT
-          if [[ $resume -eq 0 ]]; then
-            mutated=1
-            args=(--version "$version"); [[ $allow_downgrade -eq 1 ]] && args+=(--allow-downgrade); nix run .#prepare-release -- "''${args[@]}"
-            (${validateScript}) < /dev/null
-            version="$(${readVersion})"; tag="v''${version#v}"
-          fi
-          artifact_dir="$(nix build .#release-artifact --no-link --print-out-paths)"
-          artifacts=("$artifact_dir"/*.tar.gz); [[ ''${#artifacts[@]} -eq 1 && -f "''${artifacts[0]}.sha256" ]] || { printf '%s\n' 'expected exactly one tarball and checksum' >&2; exit 1; }
-          (cd "$artifact_dir" && sha256sum -c "$(basename "''${artifacts[0]}").sha256")
-          if [[ $resume -eq 0 ]]; then
-            jj describe -m "chore: release $tag"
-            commit="$(jj log -r @ --no-graph --color=never -T commit_id)"
-            git --git-dir="$git_dir" -c tag.gpgSign=false tag -a "$tag" -m "${pname} $tag" "$commit"
-            tag_created=1
-            git --git-dir="$git_dir" push --atomic --force-with-lease="refs/heads/main:$remote_main" origin "$commit:refs/heads/main" "refs/tags/$tag:refs/tags/$tag"
-            published=1
-            jj git import
-            jj bookmark set main --revision "$commit"
-            jj new "$commit"
-          else
-            commit="$remote_tag_commit"
-          fi
-          existing="$(srht --json git artifact list -r ${q srhtRepo} --rev "$tag")"
-          for f in "''${artifacts[0]}" "''${artifacts[0]}.sha256"; do
-            if ARTIFACTS="$existing" NAME="$(basename "$f")" python3 -c 'import json,os,sys; data=json.loads(os.environ["ARTIFACTS"]); names=[item["filename"] for item in data["items"]]; sys.exit(0 if os.environ["NAME"] in names else 1)'; then printf 'artifact already uploaded: %s\n' "$(basename "$f")"; else srht git artifact upload -r ${q srhtRepo} --rev "$tag" "$f"; fi
-          done
-          submit_build_once() { build_tag="$1"; manifest="$2"; note="$3"; jobs="$(srht --json builds list --all --tag "$build_tag")"; if JOBS="$jobs" python3 -c 'import json,os,sys; failed={"failed","cancelled"}; statuses=[str(x["status"]).lower() for x in json.loads(os.environ["JOBS"])["items"]]; sys.exit(0 if any(s not in failed for s in statuses) else 1)'; then printf 'build already active or successful: %s\n' "$build_tag"; else srht builds submit "$manifest" --secrets --note "$note" --tag "$build_tag"; fi; }
-          ${refreshTrigger}
-          if [[ $submit_linux_build -eq 1 ]]; then submit_build_once "${pname}/$tag/linux" "$linux_manifest" "${pname} $tag linux release"; fi
-          trap - EXIT; rm -rf "$release_tmpdir"
-        '';
-      };
-
-    # GitHub releases deliberately have a smaller local responsibility than the
-    # SourceHut transport: prepare and validate the release commit, then publish
-    # main and its annotated tag atomically.  The reusable workflow builds every
-    # configured platform and is the only asset/release writer.
+    # Local releases publish refs atomically; Actions builds artifacts for manual publication.
     mkGithubRelease = {
       pkgs,
       pname,
@@ -404,7 +195,7 @@
             printf '%s\n' '--check stops before validation and artifact work; a real release runs validation before atomic push, and CI rechecks on the tag'
           fi
           [[ $check_only == 0 || $resume == 1 ]] || exit 0
-          [[ $resume == 0 ]] || { printf '%s\n' 'release refs already published; GitHub Actions will build and hand off all configured artifacts according to its publication mode'; exit 0; }
+          [[ $resume == 0 ]] || { printf '%s\n' 'release refs already published; check GitHub Actions for artifacts to publish manually'; exit 0; }
            args=(--version "$version"); [[ $allow_downgrade == 1 ]] && args+=(--allow-downgrade)
            nix run .#prepare-release -- "''${args[@]}"
            prepared_commit="$(jj log -r @ --no-graph --color=never -T commit_id)"
@@ -429,14 +220,11 @@
             git --git-dir="$git_dir" tag -d "$tag" >/dev/null 2>&1 || true; jj git import >/dev/null 2>&1 || true; exit 1
           fi
           jj git import; jj bookmark set main --revision "$commit"; jj new "$commit"
-          printf '%s\n' 'release refs published; GitHub Actions will build and hand off all configured artifacts according to its publication mode'
+          printf '%s\n' 'release refs published; check GitHub Actions for artifacts to publish manually'
         '';
       };
 
-    mkRelease = args:
-      if (args.backend or "sourcehut") == "github"
-      then mkGithubRelease (builtins.removeAttrs args ["backend"])
-      else mkSourcehutRelease (builtins.removeAttrs args ["backend"]);
+    mkRelease = mkGithubRelease;
 
     mkReleaseTarball = {
       pkgs,
@@ -492,13 +280,12 @@
       '';
   };
 
-  presets.rust = args @ {
+  presets.rust = {
     pkgs,
     self,
     pname,
     binaries ? [pname],
-    subdir ? pname,
-    srhtRepo ? pname,
+    githubRepo ? "averagechris/${pname}",
     versionMode ? "package",
     versionFile ? "Cargo.toml",
     lockPackages ? [pname],
@@ -516,8 +303,6 @@
     # static-checks app (e.g. deny, machete, statix). These are derivations,
     # not flake app names, so running static-checks does not re-evaluate Nix.
     extraStaticChecks ? [],
-    srhtPackage ? null,
-    releaseBackend ? "sourcehut",
     ...
   }: let
     cargoVersionExpr =
@@ -590,14 +375,11 @@
       inherit pkgs pname versionFile;
       versionExpr = cargoVersionExpr;
     };
-    refreshTrigger = core.mkRefreshTriggerManifest {inherit pname subdir;};
     release = core.mkRelease {
-      inherit pkgs pname srhtRepo versionFile refreshTrigger prepareRelease releaseTag srhtPackage;
-      backend = releaseBackend;
+      inherit pkgs pname versionFile githubRepo;
       versionExpr = cargoVersionExpr;
       runtimeInputs = rustToolchain;
       ciApps = ["ci-fmt" "ci-clippy" "ci-test"] ++ releaseValidationApps;
-      artifactPackage = releaseArtifact;
     };
     defaultCiFmt = pkgs.writeShellApplication {
       name = "ci-fmt";
@@ -654,19 +436,15 @@
     self,
     pname,
     webPackage,
-    subdir ? pname,
-    srhtRepo ? pname,
+    githubRepo ? "averagechris/${pname}",
     versionFile ? "package.json",
     changelog ? "CHANGELOG.md",
-    manifestPath ? "builds/release-web.yml",
     entrypoint ? "index.html",
     ciFmt ? null,
     ciTest ? null,
     ciCheck ? null,
     prepareVerify ? null,
     extraStaticChecks ? [],
-    srhtPackage ? null,
-    releaseBackend ? "sourcehut",
     ...
   }: let
     packageJson = builtins.fromJSON (builtins.readFile (self + "/${versionFile}"));
@@ -715,25 +493,19 @@
       '';
     };
     prepareRelease = core.mkPrepareRelease {
-      inherit pkgs pname changelog manifestPath;
-      artifactSuffix = "web";
-      requireManifestReplacement = true;
+      inherit pkgs pname changelog;
       setVersion = setJsonVersion;
       verify = prepareVerify;
       runtimeInputs = lib.optionals (prepareVerify != null) [pkgs.nix];
     };
     releaseTag = core.mkReleaseTag {inherit pkgs pname versionFile versionCommand;};
-    refreshTrigger = core.mkRefreshTriggerManifest {inherit pname subdir;};
     namedCi = lib.filterAttrs (_: drv: drv != null) {
       ci-fmt = ciFmt;
       ci-test = ciTest;
       ci-check = ciCheck;
     };
     release = core.mkRelease {
-      inherit pkgs pname srhtRepo versionFile versionCommand refreshTrigger prepareRelease releaseTag srhtPackage;
-      backend = releaseBackend;
-      artifactPackage = releaseArtifact;
-      allowLinuxBuild = false;
+      inherit pkgs pname versionFile versionCommand githubRepo;
       ciApps = builtins.attrNames namedCi ++ ["ci-web"];
     };
     staticChecks = pkgs.writeShellApplication {
@@ -759,13 +531,12 @@
     inherit releaseArtifact;
   };
 in {
-  # The pilot is an explicit opt-in; all existing callers retain SourceHut.
   fleet = {
     inherit core;
     presets =
       presets
       // {
-        gander = args: presets.rust (args // {releaseBackend = "github";});
+        gander = presets.rust;
       };
   };
   mkFleetApps = presets.rust;

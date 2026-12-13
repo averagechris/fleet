@@ -10,9 +10,8 @@ Stable Nix interfaces are `lib.fleet.core`, `lib.fleet.presets.rust`, and the
 backward-compatible `lib.mkFleetApps`. Fleet operations are exposed as
 `fleet-status`, `fleet-tracker-audit`, `new-project`, and `site-registry` apps.
 
-SourceHut remains the default release transport. `fleet.presets.gander` is the
-explicit GitHub pilot; its local release app atomically publishes the prepared
-main commit and annotated tag. `.github/workflows/release.yml` is a read-only
+All presets use GitHub. The local release app validates the prepared tree and
+atomically pushes main and its annotated tag. `.github/workflows/release.yml` is a read-only
 artifact builder: it builds every configured platform and hands the results to
 a person for publication.
 

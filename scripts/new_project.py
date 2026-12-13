@@ -25,7 +25,6 @@ from tracker_labels import UMBRELLA_TRACKER_URL, ensure_repo_label, repo_label
 
 
 DEFAULT_AUTHOR = "Christopher Cummings"
-USER_AGENT = "averagechris-fleet-pages (+https://averagechris.srht.site)"
 RESERVED_OUTPUT_NAMES = {
     "ci-audit",
     "ci-clippy",
@@ -257,7 +256,7 @@ def write_file(path: pathlib.Path, content: str, log: ActionLog, *, force: bool 
 
 
 def cargo_toml(args: argparse.Namespace) -> str:
-    repo = f"https://git.sr.ht/~averagechris/{args.srht_repo}"
+    repo = f"https://github.com/averagechris/{args.artifact_prefix}"
     return f"""
     [package]
     name = {toml_string(args.name)}
@@ -328,12 +327,10 @@ def flake_nix(args: argparse.Namespace) -> str:
             inherit self;
             pname = "{args.artifact_prefix}";
             binaries = ["{args.binary}"];
-            subdir = "{args.pages_subdir}";
-            srhtRepo = "{args.srht_repo}";
+            githubRepo = "averagechris/{args.artifact_prefix}";
             versionMode = "package";
             versionFile = "Cargo.toml";
             lockPackages = ["{args.name}"];
-            srhtPackage = fleet.packages.${{system}}.srht;
           }};
         mkToolApp = system: name: runtimeInputs: text: let
           pkgs = pkgsFor system;
@@ -434,142 +431,13 @@ def flake_nix(args: argparse.Namespace) -> str:
               rustc
               rustfmt
               sccache
-            ] ++ [fleet.packages.${{system}}.srht];
+            ];
           }};
         }});
 
         formatter = forAllSystems nixFormatter;
       }};
     }}
-    """
-
-
-def release_manifest(args: argparse.Namespace) -> str:
-    artifact = f"{args.artifact_prefix}-v{args.version}-x86_64-linux.tar.gz"
-    return f"""
-    image: nixos/unstable
-    arch: x86_64
-    oauth: git.sr.ht/OBJECTS:RW git.sr.ht/REPOSITORIES:RO git.sr.ht/PROFILE:RO builds.sr.ht/JOBS:RW builds.sr.ht/SECRETS:RO builds.sr.ht/PROFILE:RO meta.sr.ht/PROFILE:RO pages.sr.ht/PAGES:RW
-    secrets:
-      - 5ec60320-e0d8-4ebe-8b45-1d10cc4d2cb2 # cachix averagechris-dotfiles -> ~/.ci_secrets/cachix_token
-    environment:
-      GIT_CONFIG_COUNT: "1"
-      GIT_CONFIG_KEY_0: http.userAgent
-      GIT_CONFIG_VALUE_0: "{USER_AGENT}"
-      NIX_CONFIG: |
-        experimental-features = nix-command flakes
-        extra-substituters = https://averagechris-dotfiles.cachix.org
-        extra-trusted-public-keys = averagechris-dotfiles.cachix.org-1:VwJkl5dG1+xGDY5x884mH/kVwwpgwBAdBKIF3BZiia4=
-    sources:
-      - https://git.sr.ht/~averagechris/{args.srht_repo}
-    tasks:
-      - release-artifact: |
-          set -eu
-          cd {args.srht_repo}
-          nix build .#release-artifact --out-link result-release-artifact
-          mkdir -p ~/artifacts
-          cp -p result-release-artifact/* ~/artifacts/
-      - cache-warm: |
-          set -eu
-          cd {args.srht_repo}
-          if [ ! -f ~/.ci_secrets/cachix_token ]; then echo "no cachix token available; skipping cache warm"; exit 0; fi
-          [ -e result-release-artifact ] || {{ echo "release-artifact result missing; skipping cache warm"; exit 0; }}
-          nix build .#default --out-link result-pkg --print-build-logs
-          [ -e result-pkg ] || {{ echo "package result missing; skipping cache warm"; exit 0; }}
-          set +x
-          CACHIX_AUTH_TOKEN="$(cat ~/.ci_secrets/cachix_token)"; export CACHIX_AUTH_TOKEN
-          set -x
-          nix run --inputs-from . nixpkgs#cachix -- push averagechris-dotfiles result-release-artifact result-pkg
-      - upload-and-refresh: |
-          set -eu
-          cd {args.srht_repo}
-          srht() {{ nix run --inputs-from . fleet#srht -- "$@"; }}
-          set +x
-          export SRHT_TOKEN="${{SRHT_TOKEN:-${{OAUTH2_TOKEN:-$(awk '/access-token/ {{ gsub(/"/, "", $2); print $2; exit }}' ~/.config/hut/config 2>/dev/null || true)}}}}"
-          set -x
-          version="$(awk '/^\\[package\\]/{{s=1}} s && /^version = /{{gsub(/"/,"",$3); print $3; exit}}' Cargo.toml)"
-          tag="v${{version#v}}"
-          commit="$(git rev-parse HEAD)"
-
-          set -- result-release-artifact/*.tar.gz
-          [ -e "$1" ] || {{ printf '%s\\n' 'no release artifacts found' >&2; exit 1; }}
-          for artifact do
-            srht git artifact upload -r {args.srht_repo} --rev "$tag" "$artifact"
-            srht git artifact upload -r {args.srht_repo} --rev "$tag" "$artifact.sha256"
-          done
-
-          manifest="$(mktemp)"
-          cat > "$manifest" <<EOF
-          image: nixos/unstable
-          arch: x86_64
-          oauth: pages.sr.ht/PAGES:RW
-          environment:
-            GIT_CONFIG_COUNT: "1"
-            GIT_CONFIG_KEY_0: http.userAgent
-            GIT_CONFIG_VALUE_0: "{USER_AGENT}"
-            NIX_CONFIG: |
-              experimental-features = nix-command flakes
-              extra-substituters = https://averagechris-dotfiles.cachix.org
-              extra-trusted-public-keys = averagechris-dotfiles.cachix.org-1:VwJkl5dG1+xGDY5x884mH/kVwwpgwBAdBKIF3BZiia4=
-            TRIGGER_SOURCE: release
-            TRIGGER_PROJECT: {args.pages_subdir}
-            TRIGGER_TAG: $tag
-            TRIGGER_SHA: $commit
-          sources:
-            - https://git.sr.ht/~averagechris/averagechris.srht.site
-          tasks:
-            - refresh: |
-                cd averagechris.srht.site
-                nix run .#refresh-pages
-          EOF
-          srht builds submit "$manifest" --secrets --note "site refresh: {args.artifact_prefix} $tag"
-    artifacts:
-      - artifacts/{artifact}
-      - artifacts/{artifact}.sha256
-    """
-
-
-def ci_manifest(args: argparse.Namespace) -> str:
-    return f"""
-    image: nixos/unstable
-    arch: x86_64
-    # Keep this manifest lean: no image packages are needed for the generated checks.
-    # If packages are later required on nixos/unstable, use channel-prefixed names
-    # (for example, nixos.git); unprefixed names fail before tasks start.
-    secrets:
-      - 5ec60320-e0d8-4ebe-8b45-1d10cc4d2cb2 # cachix averagechris-dotfiles -> ~/.ci_secrets/cachix_token
-    environment:
-      NIX_CONFIG: |
-        experimental-features = nix-command flakes
-        extra-substituters = https://averagechris-dotfiles.cachix.org
-        extra-trusted-public-keys = averagechris-dotfiles.cachix.org-1:VwJkl5dG1+xGDY5x884mH/kVwwpgwBAdBKIF3BZiia4=
-    sources:
-      - https://git.sr.ht/~averagechris/{args.srht_repo}
-    tasks:
-      - fmt: |
-          cd {args.srht_repo}
-          nix run .#ci-fmt
-      - clippy: |
-          cd {args.srht_repo}
-          nix run .#ci-clippy
-      - test: |
-          cd {args.srht_repo}
-          nix run .#ci-test
-      - package: |
-          cd {args.srht_repo}
-          nix build .#{args.artifact_prefix} --print-build-logs
-      - closure-size: |
-          cd {args.srht_repo}
-          nix path-info -S ./result
-          nix path-info -rS ./result | sort -k2 -n | tail -n 5
-      - cache-warm: |
-          cd {args.srht_repo}
-          if [ ! -f ~/.ci_secrets/cachix_token ]; then echo "no cachix token available; skipping cache warm"; exit 0; fi
-          [ -e ./result ] || {{ echo "package result missing; skipping cache warm"; exit 0; }}
-          set +x
-          CACHIX_AUTH_TOKEN="$(cat ~/.ci_secrets/cachix_token)"; export CACHIX_AUTH_TOKEN
-          set -x
-          nix run --inputs-from . nixpkgs#cachix -- push averagechris-dotfiles ./result
     """
 
 
@@ -594,13 +462,15 @@ def readme(args: argparse.Namespace) -> str:
     ## Release
 
     ```sh
-    nix run .#release -- --version X.Y.Z --submit-linux-build
+    nix run .#release -- --version X.Y.Z --check
     ```
 
     The shared release interface comes from
     `github:averagechris/fleet#lib.fleet.presets.rust`.
-    Its locked fleet input supplies the approved srht CLI; release manifests use
-    `nix run --inputs-from . fleet#srht`, never a floating srht URL.
+    Before releasing, configure a tag workflow calling Fleet's reusable
+    `.github/workflows/release.yml`. `--check` only checks refs and versions.
+    With approval, omit `--check` to validate and atomically push main and the
+    annotated tag. Verify the Actions artifacts and publish the release manually.
 
     ## Issues
 
@@ -622,7 +492,6 @@ def agents_md(args: argparse.Namespace) -> str:
     - Enter the toolchain with `direnv allow` or `nix develop`.
     - Nix formatting uses wrapped `alejandra -q`; run `nix fmt` or `nix fmt -- --check .`.
     - Prefer local checks: `nix run .#static-checks` (fmt + clippy), `nix run .#ci-test`, `nix run .#ci-machete`, `nix run .#ci-sort`, `nix run .#ci-deny`, `nix run .#ci-audit`.
-    - `.builds/ci.yml` runs fmt, clippy, test, the package build, closure-size reporting, and a guarded Cachix cache warm on every push.
 
     ## sccache
 
@@ -636,19 +505,13 @@ def agents_md(args: argparse.Namespace) -> str:
     This repo uses the standard averagechris fleet interface:
 
     ```sh
-    nix run .#prepare-release -- --version X.Y.Z
-    nix run .#release-tag
-    nix build .#release-artifact
-    nix run .#static-checks
-    nix run .#release -- --version X.Y.Z --submit-linux-build
+    nix run .#release -- --version X.Y.Z --check
     ```
 
-    `.builds/ci.yml` runs automatically on every push and warms the
-    averagechris-dotfiles Cachix cache when the CI secret is available.
-    `builds/release-linux-x86_64.yml` is explicit-submit only; do not move it to `.builds/`.
-    The flake passes `fleet.packages.${{system}}.srht` to release tooling, and
-    static manifests run `nix run --inputs-from . fleet#srht`. Keep this approved
-    fleet-locked channel; never replace it with a floating srht URL.
+    Before releasing, configure a tag workflow calling Fleet's reusable
+    `.github/workflows/release.yml`. `--check` only checks refs and versions.
+    With approval, omit `--check` to validate and atomically push main and the
+    annotated tag. Verify the Actions artifacts and publish the release manually.
 
     ## Issue tracking
 
@@ -657,7 +520,7 @@ def agents_md(args: argparse.Namespace) -> str:
 
     Use the `{label}` label for this repository. The label follows the fleet
     convention `repo:<fleet-name>` and is intentionally separate from artifact,
-    binary, or SourceHut repository aliases.
+    binary, or GitHub repository aliases.
     """
 
 
@@ -756,7 +619,9 @@ def enrollment_manifest(args: argparse.Namespace) -> str:
     name = {toml_string(args.name)}
     description = {toml_string(args.description)}
     pages_subdir = {toml_string(args.pages_subdir)}
-    srht_repo = {toml_string(args.srht_repo)}
+    provider = "github"
+    github_repo = "averagechris/{args.artifact_prefix}"
+    expected_platforms = ["aarch64-darwin", "x86_64-linux"]
     artifact_prefix = {toml_string(args.artifact_prefix)}
     binaries = [{toml_string(args.binary)}]
     version_file = "Cargo.toml"
@@ -825,7 +690,7 @@ def docs_page(args: argparse.Namespace, page: str) -> str:
       </style>
     </head>
     <body>
-      <p class="nav"><a href="https://averagechris.srht.site/">~averagechris</a> / <a href="index.html">{project}</a> / {html_escape(title)}</p>
+      <p class="nav"><a href="../">averagechris</a> / <a href="index.html">{project}</a> / {html_escape(title)}</p>
       {body}
     </body>
     </html>
@@ -847,7 +712,6 @@ def scaffold(args: argparse.Namespace, log: ActionLog) -> None:
         "CHANGELOG.md": changelog(),
         "deny.toml": deny_toml(),
         "AGENTS.md": agents_md(args),
-        ".builds/ci.yml": ci_manifest(args),
         ".gitignore": gitignore(),
         ".envrc": "use flake",
         ".jj-lint.toml": jj_lint(),
@@ -857,11 +721,7 @@ def scaffold(args: argparse.Namespace, log: ActionLog) -> None:
         "docs/pages/examples.html": docs_page(args, "examples.html"),
         "docs/pages/demo.html": docs_page(args, "demo.html"),
         "docs/pages/changelog.html": docs_page(args, "changelog.html"),
-        "builds/release-linux_x86_64.yml": release_manifest(args),
     }
-
-    # Preserve the repo-wide standard spelling used in fleet.toml/AGENTS.md.
-    files["builds/release-linux-x86_64.yml"] = files.pop("builds/release-linux_x86_64.yml")
 
     for relative, content in files.items():
         write_file(target / relative, textwrap.dedent(content), log, force=args.force)
@@ -878,7 +738,7 @@ def refuse_site_checkout(args: argparse.Namespace) -> None:
         ]
         if all(marker.exists() for marker in site_markers):
             raise SystemExit(
-                "error: refusing to scaffold inside the averagechris.srht.site checkout; "
+                "error: refusing to scaffold inside the website checkout; "
                 "run this from the new project directory via the remote flake URL, "
                 "or pass --dir /path/to/new-project outside this repo"
             )
@@ -972,8 +832,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--dir", type=pathlib.Path, default=pathlib.Path.cwd(), help="target directory (default: cwd)")
     parser.add_argument("--description", default=None, help="project description")
     parser.add_argument("--binary", default=None, help="binary name (default: project name)")
-    parser.add_argument("--srht-repo", default=None, help="sourcehut repository name (default: project name)")
-    parser.add_argument("--artifact-prefix", default=None, help="release artifact prefix (default: project name)")
+    parser.add_argument("--artifact-prefix", default=None, help="GitHub repository name and release artifact prefix (default: project name)")
     parser.add_argument("--pages-subdir", default=None, help="site subdirectory (default: project name)")
     parser.add_argument("--version", default="0.1.0", help="initial semver (default: 0.1.0)")
     parser.add_argument("--edition", default="2024", choices=["2021", "2024"], help="Rust edition")
@@ -1001,7 +860,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         validate_output_name(validate_binary_name(args.binary or args.name), kind="binary"),
         kind="binary",
     )
-    args.srht_repo = validate_project_name(args.srht_repo or args.name)
     args.artifact_prefix = validate_project_name(args.artifact_prefix or args.name)
     args.pages_subdir = validate_site_path(validate_project_name(args.pages_subdir or args.name))
     args.version = validate_semver(args.version)
@@ -1025,7 +883,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  cd {shlex.quote(str(args.dir.resolve()))}")
     print("  nix run .#ci-fmt && nix run .#ci-clippy && nix run .#ci-test")
     print("  nix run .#ci-machete && nix run .#ci-sort && nix run .#ci-deny && nix run .#ci-audit")
-    print(f"  # create/push the sourcehut repo when ready: https://git.sr.ht/~averagechris/{args.srht_repo}")
+    print(f"  # create/push the GitHub repo when ready: https://github.com/averagechris/{args.artifact_prefix}")
     print(f"  # issues: {UMBRELLA_TRACKER_URL} with label {repo_label(args.name)}")
     print("  # site enrollment is deferred; metadata is in .averagechris-project.toml")
     return 0

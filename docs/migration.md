@@ -8,11 +8,14 @@ The GitHub repository was renamed in place from `averagechris/projects`, so its
 migrated issues and their SourceHut provenance remain intact. New tracker links
 and label automation target <https://github.com/averagechris/fleet/issues>.
 
-SourceHut remains the compatible default. The gander preset explicitly opts in
-to the GitHub transport and reusable workflow; other consumers are unchanged.
-The workflow drafts until its configured asset set is complete. Website
-dispatch requires a repository-scoped GitHub App and otherwise warns so the
-hourly/manual backstop remains visible.
+All release presets now use GitHub. Before updating the Fleet lock, remove
+`fleet.packages.${system}.srht` from shells and any direct `fleet#srht` calls.
+Old preset arguments such as `srhtPackage`, `srhtRepo`, and `releaseBackend`
+are ignored. Remove obsolete manifests and `--submit-linux-build`. Configure a
+GitHub tag workflow calling Fleet's reusable release workflow and follow the
+[manual publication steps](../README.md#manual-github-release-publication).
+The workflow expects the repository name to match the artifact prefix.
+`srht_repo` and `sourcehut_through` still identify historical downloads.
 
 Runner-built historical v0.8.2 bytes cannot reproduce the SourceHut artifact
 because a build path leaked into it. A separate backfill copies the exact

@@ -2,7 +2,7 @@
 """Report fleet conformance to the standard release interface.
 
 Checks each repo in fleet.toml for: repo presence, dirty working copy,
-version vs latest tag, release manifest placement, CHANGELOG, upstream
+version vs latest tag, CHANGELOG, upstream
 remote, unmerged maint workspaces, and (with --nix) required flake apps.
 
 Usage:
@@ -108,14 +108,6 @@ def check_repo(entry: dict, config: dict, use_nix: bool) -> list[tuple[str, str]
             results.append(("warn", f"version {version} != latest tag {tag} (unreleased work?)"))
     elif version:
         results.append(("warn", f"version {version} but no v* tags found"))
-
-    # release manifest placement
-    if (repo / ".builds" / "release-linux-x86_64.yml").exists():
-        results.append(("fail", "release manifest in .builds/ (auto-runs on every push); move to builds/"))
-    elif (repo / "builds" / "release-linux-x86_64.yml").exists():
-        results.append(("ok", "release manifest in builds/ (explicit submit only)"))
-    else:
-        results.append(("warn", "no builds/release-linux-x86_64.yml"))
 
     # CHANGELOG
     changelog = repo / "CHANGELOG.md"

@@ -5,14 +5,12 @@
 #
 # Repos may set `ecosystem = "rust"` or `ecosystem = "go"`; omitted means rust.
 #
-#   nix run .#release -- --version X.Y.Z [--submit-linux-build]
+#   nix run .#release -- --version X.Y.Z
 #   nix run .#release -- --version X.Y.Z --check
 #   nix run .#ci-fmt | ci-clippy/ci-vet | static-checks | ci-test
 #
-# plus: annotated vX.Y.Z tags with attached sr.ht artifacts, release manifest at
-# builds/release-linux-x86_64.yml (explicit `hut builds submit` only — NOT
-# .builds/), CHANGELOG.md with an `## Unreleased` section, conventional commits,
-# and jj-first VCS. averagechris.srht.site is the single Pages publisher.
+# Use annotated vX.Y.Z tags, GitHub Releases, a CHANGELOG.md with an
+# `## Unreleased` section, conventional commits, and jj-first VCS.
 
 [fleet]
 maint_workspace_root = "/Users/chris/projects/.maint"
@@ -47,7 +45,7 @@ ecosystem = "go"
 quirks = [
   "Go repo — ci-vet instead of ci-clippy",
   "version source of truth is webui/app/package.json",
-  "release apps are repo-local scripts (not fleet-lib presets); prepare-release rewrites the linux manifest version itself",
+  "release apps are repo-local scripts (not fleet-lib presets)",
   "static-checks composes gofmt check + nixfmt flake.nix check + go vet",
 ]
 
@@ -85,7 +83,7 @@ sourcehut_through = "v0.3.1"
 expected_platforms = ["aarch64-darwin", "x86_64-linux"]
 upstream = "https://github.com/tumf/slack-rs"
 quirks = [
-  "publishes under /slack with slack-v* artifacts; repo dir is slack-rs, sourcehut repo is 'slack'",
+  "publishes under /slack with slack-v* artifacts; repo dir is slack-rs, GitHub repo is 'slack'",
   "trunk() may resolve to main@upstream (fork point) — verify against local main bookmark",
   "no hosted PR CI by policy (fork policy D7); stray legacy upstream tags like v0.1.71 exist",
   "upstream review cutoff tracked in AGENTS.md (e6a7ba03 / v0.1.71 as of 2026-07-02)",
@@ -105,7 +103,7 @@ expected_platforms = ["aarch64-darwin", "x86_64-linux"]
 binaries = ["granola"]
 quirks = [
   "binary is 'granola', crate/artifacts are 'granola-cli'",
-  "historically darwin-only artifacts; Linux artifact path is new and first compiles on first hut builds submit",
+  "historically darwin-only artifacts",
   "build-pages/publish-pages are script-backed (scripts/*.sh); package-macos is a deprecated alias",
   "extra ci apps: ci-deny, ci-audit, ci-machete, ci-vet",
 ]
@@ -125,7 +123,7 @@ binaries = ["ctx"]
 upstream = "https://github.com/ctxrs/ctx"
 quirks = [
   "cargo workspace: version lives in crates/ctx-cli/Cargo.toml; Cargo.lock package name is 'ctx'",
-  "extra ci app: ci-docs; .builds/ci.yml runs hosted CI on every push",
+  "extra ci app: ci-docs",
   "CLI tests spawn python3 plugin helpers — preset uses ciExtraInputs = [python3]",
   "hard fork: no analytics/self-update/SDK ports (docs/fork-plan.md); fork point 38241f0c 2026-07-02",
 ]

@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 
 
@@ -51,19 +50,13 @@ class Fixture:
             "https://github.com/averagechris/web-game-fixture.git",
             "https://github.com/averagechris/web-game-fixture",
         )
-        if os.environ.get("RELEASE_BACKEND") == "github":
-            run("git", f"--git-dir={self.git_dir}", "remote", "set-url", "origin", canonical_urls[0], cwd=self.primary)
+        run("git", f"--git-dir={self.git_dir}", "remote", "set-url", "origin", canonical_urls[0], cwd=self.primary)
         run("jj", "workspace", "add", "--no-colocate", "--name", "release-test", str(self.workspace), "-r", "main", cwd=self.primary)
         run("jj", "new", "main", cwd=self.workspace)
         assert not (self.workspace / ".git").exists()
 
-        self.state = root / "state.json"
-        self.collision = "prefix-game-v1.2.4-web.tar.gz"
-        self.state.write_text(json.dumps({"uploads": [self.collision], "jobs": []}))
         self.log = root / "nix.log"; self.log.write_text("")
-        self.srht_log = root / "srht.log"; self.srht_log.write_text("")
         self.validation_observation = root / "validation-observation.json"
-        self.artifact = root / "artifact"; self.artifact.mkdir()
         tools = root / "tools"; tools.mkdir()
         # Positive tests use an explicit transport wrapper: the release sees
         # canonical effective URLs, while all later origin operations are
@@ -89,7 +82,6 @@ printf '%s\n' "$*" >> "$RELEASE_LOG"
 case "$*" in
   *prepare-release*) python3 -c 'import json; p="package.json"; d=json.load(open(p)); d["version"]="1.2.4"; open(p,"w").write(json.dumps(d)+"\\n")' ;;
   *ci-*)
-    [ "${FAIL_MODE:-}" != validation ] || exit 23
     if echo "$*" | grep -q 'ci-web'; then
       python3 - "$RELEASE_VALIDATION_OBSERVATION" <<'PY'
 import json, os, subprocess, sys
@@ -112,29 +104,18 @@ PY
         fail) exit 25 ;;
       esac
     fi ;;
-  'build .#release-artifact --no-link --print-out-paths')
-    [ "${FAIL_MODE:-}" != artifact ] || exit 24
-    printf payload > "$ART_DIR/game-v1.2.4-web.tar.gz"
-    (cd "$ART_DIR" && sha256sum game-v1.2.4-web.tar.gz > game-v1.2.4-web.tar.gz.sha256)
-    printf '%s\n' "$ART_DIR" ;;
 esac
 """)
-        executable(tools / "srht", "#!" + sys.executable + """
-import json,os,sys
-p_log=os.environ['SRHT_LOG']; open(p_log,'a').write(' '.join(sys.argv[1:])+'\\n')
-p=os.environ['RELEASE_STATE']; s=json.load(open(p)); a=sys.argv[1:]
-if a[:2] == ['auth','status']: raise SystemExit(0)
-if 'artifact' in a and 'list' in a: print(json.dumps({'items':[{'filename':x} for x in s['uploads']]})); raise SystemExit(0)
-if 'artifact' in a and 'upload' in a: s['uploads'].append(os.path.basename(a[-1])); json.dump(s,open(p,'w')); raise SystemExit(0)
-if 'builds' in a and 'list' in a:
- tag=a[a.index('--tag')+1]; print(json.dumps({'items':[j for j in s['jobs'] if j['tag']==tag]})); raise SystemExit(0)
-if 'builds' in a and 'submit' in a:
- tag=a[a.index('--tag')+1]; s['jobs'].append({'tag':tag,'status':'running'}); json.dump(s,open(p,'w'))
- if os.environ.get('FAIL_AFTER_SUBMIT') == '1': raise SystemExit(9)
- raise SystemExit(0)
-raise SystemExit('unexpected srht arguments: '+repr(a))
-""")
-        self.env = os.environ | {"FLEET_RELEASE_NIX": str(tools / "nix"), "FLEET_RELEASE_SRHT": str(tools / "srht"), "RELEASE_STATE": str(self.state), "RELEASE_LOG": str(self.log), "SRHT_LOG": str(self.srht_log), "RELEASE_VALIDATION_OBSERVATION": str(self.validation_observation), "ART_DIR": str(self.artifact), "RELEASE_REAL": str(self.release), "REAL_GIT": shutil.which("git"), "TEST_REMOTE": str(self.remote), "TEST_ORIGIN_FETCH_URL": canonical_urls[0], "TEST_ORIGIN_PUSH_URL": canonical_urls[0]}
+        self.env = os.environ | {
+            "FLEET_RELEASE_NIX": str(tools / "nix"),
+            "RELEASE_LOG": str(self.log),
+            "RELEASE_VALIDATION_OBSERVATION": str(self.validation_observation),
+            "RELEASE_REAL": str(self.release),
+            "REAL_GIT": shutil.which("git"),
+            "TEST_REMOTE": str(self.remote),
+            "TEST_ORIGIN_FETCH_URL": canonical_urls[0],
+            "TEST_ORIGIN_PUSH_URL": canonical_urls[0],
+        }
 
     def set_origin_urls(self, fetch: str, push_urls: tuple[str, ...]):
         run("git", f"--git-dir={self.git_dir}", "remote", "set-url", "origin", fetch, cwd=self.workspace)
@@ -143,8 +124,7 @@ raise SystemExit('unexpected srht arguments: '+repr(a))
             run("git", f"--git-dir={self.git_dir}", "config", "--add", "remote.origin.pushurl", url, cwd=self.workspace)
 
     def release_run(self, *extra, env=None, ok=True):
-        program = self.transport_release if os.environ.get("RELEASE_BACKEND") == "github" else self.release
-        return run(str(program), "--version", "1.2.4", *extra, cwd=self.workspace, env=env or self.env, ok=ok)
+        return run(str(self.transport_release), "--version", "1.2.4", *extra, cwd=self.workspace, env=env or self.env, ok=ok)
 
     def release_run_real(self, *extra, ok=True):
         return run(str(self.release), "--version", "1.2.4", *extra, cwd=self.workspace, env=self.env, ok=ok)
@@ -172,7 +152,6 @@ def scenario_github_check_is_preflight_only(root, release):
     f = Fixture(root, release)
     result = f.release_run("--check")
     assert f.log.read_text() == "", "GitHub --check invoked preparation, validation, or artifact build"
-    assert f.srht_log.read_text() == "", "GitHub --check invoked srht"
     output = result.stdout + result.stderr
     assert "ref/version preflight" in output
     assert "stops before validation and artifact work" in output
@@ -253,18 +232,9 @@ def scenario_github_success_uses_prepared_tree(root, release):
                  cwd=f.workspace).stdout
     assert json.loads(tagged)["version"] == "1.2.4"
     assert "run .#ci-web" in f.log.read_text()
-
-
-def scenario_prepublication_failures(root, release):
-    for mode in ("validation", "artifact"):
-        f = Fixture(root / mode, release); initial = f.remote_refs()
-        result = f.release_run(env=f.env | {"FAIL_MODE": mode}, ok=False)
-        assert result.returncode != 0 and "release aborted after version stamping" in result.stderr
-        f.assert_unpublished(initial)
-        log = f.log.read_text()
-        assert "prepare-release" in log
-        if mode == "validation": assert "build .#release-artifact" not in log
-        else: assert "run .#ci-web" in log and "build .#release-artifact" in log
+    assert "build .#release-artifact" not in f.log.read_text()
+    assert "already published" in f.release_run().stdout
+    assert f.remote_refs() == refs
 
 
 def scenario_dirty_and_stale_reject_before_prepare(root, release):
@@ -274,36 +244,16 @@ def scenario_dirty_and_stale_reject_before_prepare(root, release):
     assert stale.release_run(ok=False).returncode != 0 and "prepare-release" not in stale.log.read_text()
 
 
-def scenario_success_and_resume(root, release):
-    f = Fixture(root, release)
-    failure = f.release_run(env=f.env | {"FAIL_AFTER_SUBMIT": "1"}, ok=False)
-    assert failure.returncode != 0 and "release aborted" not in failure.stderr
-    first_refs = f.remote_refs()
-    assert run("git", "--git-dir", str(f.remote), "cat-file", "-t", "refs/tags/v1.2.4", cwd=f.workspace).stdout.strip() == "tag"
-    f.release_run()
-    assert first_refs == f.remote_refs()
-    state = json.loads(f.state.read_text())
-    assert sorted(state["uploads"]) == sorted([f.collision, "game-v1.2.4-web.tar.gz", "game-v1.2.4-web.tar.gz.sha256"])
-    assert len(state["jobs"]) == 1
-    assert "run .#ci-web" in f.log.read_text()
-    assert run("jj", "log", "-r", "@", "--no-graph", "-T", 'if(empty,"yes","no")', cwd=f.workspace).stdout == "yes"
-    assert run("jj", "log", "-r", "@- & main", "--no-graph", "-T", "commit_id", cwd=f.workspace).stdout.strip()
-
-
 def main():
     release = Path(os.environ["RELEASE_PROGRAM"])
     with tempfile.TemporaryDirectory() as td:
         root = Path(td); home = root / "home"; home.mkdir(); os.environ["HOME"] = str(home)
-        if os.environ.get("RELEASE_BACKEND") == "github":
-            scenario_github_check_is_preflight_only(root / "github-check", release)
-            scenario_github_origin_guard(root / "github-origins", release)
-            scenario_github_validation_freezes_prepared_tree(root / "github-freeze", release)
-            scenario_github_success_uses_prepared_tree(root / "github-success", release)
-            return
+        scenario_github_check_is_preflight_only(root / "github-check", release)
+        scenario_github_origin_guard(root / "github-origins", release)
+        scenario_github_validation_freezes_prepared_tree(root / "github-freeze", release)
+        scenario_github_success_uses_prepared_tree(root / "github-success", release)
         scenario_check_is_non_mutating(root / "check", release)
-        scenario_prepublication_failures(root / "failures", release)
         scenario_dirty_and_stale_reject_before_prepare(root / "reject", release)
-        scenario_success_and_resume(root / "resume", release)
 
 
 if __name__ == "__main__":

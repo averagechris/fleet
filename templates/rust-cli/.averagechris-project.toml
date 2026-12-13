@@ -4,7 +4,9 @@
 name = "example-cli"
 description = "An example Rust CLI."
 pages_subdir = "example-cli"
-srht_repo = "example-cli"
+provider = "github"
+github_repo = "averagechris/example-cli"
+expected_platforms = ["aarch64-darwin", "x86_64-linux"]
 artifact_prefix = "example-cli"
 binaries = ["example-cli"]
 version_file = "Cargo.toml"

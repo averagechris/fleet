@@ -32,12 +32,9 @@
         inherit self;
         pname = "example-cli";
         binaries = ["example-cli"];
-        subdir = "example-cli";
-        srhtRepo = "example-cli";
         versionMode = "package";
         versionFile = "Cargo.toml";
         lockPackages = ["example-cli"];
-        srhtPackage = fleet.packages.${system}.srht;
       };
     mkToolApp = system: name: runtimeInputs: text: let
       pkgs = pkgsFor system;
@@ -145,25 +142,23 @@
         pkgs = pkgsFor system;
       in {
         default = pkgs.mkShell {
-          packages = with pkgs;
-            [
-              alejandra
-              cargo
-              cargo-audit
-              cargo-deny
-              cargo-machete
-              cargo-outdated
-              cargo-sort
-              clippy
-              direnv
-              jujutsu
-              nixd
-              rust-analyzer
-              rustc
-              rustfmt
-              sccache
-            ]
-            ++ [fleet.packages.${system}.srht];
+          packages = with pkgs; [
+            alejandra
+            cargo
+            cargo-audit
+            cargo-deny
+            cargo-machete
+            cargo-outdated
+            cargo-sort
+            clippy
+            direnv
+            jujutsu
+            nixd
+            rust-analyzer
+            rustc
+            rustfmt
+            sccache
+          ];
         };
       }
     );
